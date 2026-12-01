@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const {chromium}=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const browser=await chromium.launch({headless:true,...(process.env.ATLAS_BROWSER?{executablePath:process.env.ATLAS_BROWSER}:{})});
+try {
+ const context=await browser.newContext({viewport:{width:1320,height:890}});
+ const page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ page.on('dialog',d=>d.accept());page.setDefaultTimeout(6500);
+ await page.goto(process.env.ATLAS_URL||'http://127.0.0.1:4173/');
+ await page.locator('#demo-student').click();
+ await page.getByRole('heading',{name:'Olá, Alex!'}).waitFor();
+ await page.locator('[data-go="study"]').click();
+ await page.locator('[data-pref="subject"]').selectOption('Matemática');
+ await page.locator('[data-pref="topic"]').selectOption('Adição');
+ await page.locator('#start').click();
+ await page.locator('#response').fill('123');
+ await page.locator('#clear').click();assert.equal(await page.locator('#response').inputValue(),'');
+ await page.locator('#response').fill('-999');await page.locator('#submit').click();
+ await page.getByRole('heading',{name:'Vamos rever a resposta'}).waitFor();
+ await page.locator('#retry').click();
+ await page.locator('#response').fill('234');await page.locator('#leave').click();
+ await page.reload();await page.locator('#hero').click();
+ assert.equal(await page.locator('#response').inputValue(),'234');
+ await page.locator('#restart').click();await page.waitForFunction(()=>document.querySelector('#response')?.value==='');
+ await page.locator('#leave').click();
+ await page.locator('[data-go="study"]').click();await page.locator('[data-pref="subject"]').selectOption('Matemática');
+ await page.locator('[data-pref="topic"]').selectOption('Adição');await page.locator('[data-mode="Simulado"]').click();await page.locator('#start').click();
+ let count=0;
+ while(await page.locator('#response').count()){
+   await page.locator('#response').fill('-999');await page.locator('#submit').click();await page.locator('#next').waitFor();
+   assert.equal(await page.locator('article.feedback').count(),0);await page.locator('#next').click();count++;
+   await page.waitForFunction(()=>!document.querySelector('#next')||!document.querySelector('#response')?.readOnly);
+   assert(count<=10);
+ }
+ assert(count>0);await page.getByRole('heading',{name:'Atividade concluída'}).waitFor();assert.equal(await page.locator('article.feedback').count(),count);
+ await page.locator('[data-go="calendar"]').click();await page.locator('#next').click();await page.locator('#prev').click();
+ await page.locator('[data-go="progress"]').click();await page.getByRole('heading',{name:'Histórico de respostas'}).waitFor();
+ await page.locator('#out').click();await page.locator('#demo-teacher').click();await page.locator('.td-chart').first().waitFor();
+ await page.locator('[data-go="reports"]').click();await page.locator('[data-action="grade"]').first().click();await page.locator('[name="correct"]').selectOption('yes');await page.locator('[name="feedback"]').fill('Revisão conferida pelo professor.');await page.locator('[data-form="grade"] [type="submit"]').click();await page.getByText('Avaliação salva no histórico do aluno.').waitFor();
+ const download=page.waitForEvent('download');await page.locator('[data-action="csv"]').click();assert.match((await download).suggestedFilename(),/csv$/);
+ await page.locator('[data-go="tasks"]').click();await page.locator('[data-form="task"] [name="title"]').fill('Praticar frações');await page.locator('[data-form="task"] [type="submit"]').click();await page.getByText('Tarefa atribuída.').waitFor();
+ await page.locator('[data-go="content"]').click();await page.locator('[data-form="material"] [name="title"]').fill('Chapter 7');await page.locator('[data-form="material"] [name="text"]').fill('Teacher supplied material.');await page.locator('[data-form="material"] [type="submit"]').click();await page.getByText('Material adicionado ao capítulo.').waitFor();
+ await page.locator('#out').click();await page.locator('#demo-student').click();await page.getByText('Praticar frações').waitFor();await page.locator('[data-complete]').click();
+ await page.locator('[data-go="study"]').click();await page.locator('[data-pref="subject"]').selectOption('Inglês');await page.locator('[data-mode="Aprender"]').click();await page.locator('#start').click();await page.getByText('Teacher supplied material.').waitFor();
+ await page.locator('[data-go="study"]').click();await page.locator('[data-pref="subject"]').selectOption('Matemática');await page.locator('[data-pref="topic"]').selectOption('Adição');await page.locator('[data-pref="format"]').selectOption('Flashcards');await page.locator('#start').click();await page.locator('[data-choice]').first().click();await page.locator('#submit').click();await page.locator('article.feedback').waitFor();await page.locator('#leave').click();
+ await page.setViewportSize({width:390,height:844});await page.locator('[data-go="home"]').click();await page.getByRole('heading',{name:'Minhas disciplinas'}).waitFor();
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.locator('#theme').click();assert(await page.locator('html').evaluate(el=>el.classList.contains('dark')));
+ assert.deepEqual(errors,[]);console.log('OK · percursos de aluno e professor, persistência, simulado, correção, CSV, tarefas, capítulos, tema e tela móvel.');
+} finally {await browser.close()}

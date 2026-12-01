@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+
+const runtime=process.env.ATLAS_PGLITE;
+test('PostgreSQL: autorização e acompanhamento de duas turmas em sessões independentes', {skip:!runtime},async t=>{
+  const {PGlite}=await import(runtime);
+  const db=new PGlite();
+  t.after(()=>db.close());
+  await db.exec(`create role authenticated; create role anon; create role service_role;
+    create schema auth; create schema storage;
+    create table auth.users(id uuid primary key,email text,raw_app_meta_data jsonb default '{}');
+    create function auth.uid() returns uuid language sql as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+    create table storage.buckets(id text,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
+    create table storage.objects(bucket_id text,name text);
+    create function storage.foldername(text) returns text[] language sql as $$select string_to_array($1,'/')$$;
+    grant usage on schema auth,storage to authenticated;
+    grant select,insert on storage.objects to authenticated;
+    alter table storage.objects enable row level security;`);
+  await db.exec(await readFile(new URL('../supabase/schema.sql',import.meta.url),'utf8'));
+  const ids=['01','02','03','04'].map(x=>'00000000-0000-4000-8000-0000000000'+x);
+  const [a,b,s,u]=ids;
+  for(const [i,id] of ids.entries()){
+    const email='p'+i+'@example.invalid';
+    const meta=i<2?{}:{atlas_role:'student',atlas_teacher:i===2?a:b,atlas_name:'Estudante'};
+    await db.query('insert into auth.users values ($1,$2,$3)',[id,email,JSON.stringify(meta)]);
+    if(i<2)await db.query("insert into public.atlas_profiles values($1,'teacher',null,'Docente',$2)",[id,email]);
+  }
+  async function as(id){await db.exec('reset role; set role authenticated');await db.query("select set_config('request.jwt.claim.sub',$1,false)",[id]);}
+  const put=(owner,kind,id,data)=>db.query('select public.atlas_write($1,$2,$3,$4,false)',[owner,kind,id,JSON.stringify(data)]);
+  const del=(owner,kind,id)=>db.query("select public.atlas_write($1,$2,$3,'{}',true)",[owner,kind,id]);
+  const read=(owner,kind)=>db.query('select payload from public.atlas_records where owner_id=$1 and kind=$2',[owner,kind]).then(x=>x.rows.map(r=>r.payload));
+  const clear=id=>db.query('select public.atlas_clear($1)',[id]);
+  await as(a);
+  await put(a,'materials','cap 7',{title:'Capítulo'});
+  await db.query("insert into storage.objects values ('atlas-materials',$1)",[a+'/7/a.pdf']);
+  await put(s,'tasks','t',{done:false,title:'Escrever'});
+  await assert.rejects(put(u,'tasks','t',{title:'Outra turma'}));
+  await as(s);
+  assert.deepEqual((await db.query('select id from public.atlas_profiles')).rows,[{id:s}]);
+  await assert.rejects(db.query("update public.atlas_profiles set role='teacher' where id=$1",[s]));
+  assert.equal((await read(a,'materials')).length,1);
+  assert.equal((await db.query('select * from storage.objects')).rows.length,1);
+  await assert.rejects(db.query("insert into storage.objects values('atlas-materials',$1)",[s+'/7/b.pdf']));
+  await assert.rejects(put(s,'tasks','t',{done:true,title:'Outra tarefa'}));
+  await put(s,'tasks','t',{done:true,title:'Escrever'});
+  await put(s,'attempts','questão/atividade #1',{correct:null,response:'Texto'});
+  await assert.rejects(put(s,'attempts','questão/atividade #1',{correct:true}));
+  await assert.rejects(del(s,'attempts','questão/atividade #1'));
+  await assert.rejects(put(u,'drafts','d',{}));
+  await assert.rejects(clear(s));
+  await put(s,'drafts','d',{text:'Introdução'});await del(s,'drafts','d');
+  await as(b);assert.deepEqual(await read(s,'attempts'),[]);
+  assert.equal((await db.query('select * from storage.objects')).rows.length,0);
+  await assert.rejects(clear(s));
+  await as(a);assert.equal((await read(s,'attempts'))[0].response,'Texto');
+  await put(s,'attempts','questão/atividade #1',{correct:true,response:'Texto',feedback:'Aprovado'});
+  await as(s);assert.equal((await read(s,'attempts'))[0].feedback,'Aprovado');
+  await as(a);await clear(s);
+  assert.deepEqual(await read(s,'attempts'),[]);
+  assert.equal((await read(s,'tasks'))[0].done,false);
+});
